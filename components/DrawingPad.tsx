@@ -53,6 +53,9 @@ const MAX_HEIGHT = 3200; // iPhones refuse very large canvases
 const EXPORT_WIDTH = 1400;
 const MAX_EXPORT_CHARS = 3_000_000; // keep under the server action's limit
 const AXIS_SNAP_DEGREES = 6;
+const PEN_KEY = "drawing-pen-only"; // "1" or "0", remembered on this device
+const HOLD_MS = 1200; // after a stroke, the page stays still this long (between letters)
+const PALM_PX = 60; // a touch this wide is a palm, not a fingertip
 
 function mid(a: Point, b: Point): Point {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
@@ -242,6 +245,7 @@ export function DrawingPad({
   const clearedRef = useRef<Stroke[] | null>(null); // lets Undo bring back a Clear
   const activeRef = useRef<{
     pointerId: number;
+    pointerType: string;
     stroke: Stroke;
     perScreenPx: number;
     lastTime: number;
@@ -255,8 +259,66 @@ export function DrawingPad({
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [hasStrokes, setHasStrokes] = useState(false);
-  // Once a stylus is seen, fingers scroll the page instead of drawing (palm rejection).
-  const [penSeen, setPenSeen] = useState(false);
+  // Pencil only: touches (so palms too) never draw. Turns on when a stylus is first used.
+  const [penOnly, setPenOnly] = useState(false);
+  const penOnlyRef = useRef(false); // the same value, ready before the next render
+  const penChosenRef = useRef(false); // the person set it themselves, so leave it alone
+  // Move page: drawing is off, and dragging on the pad scrolls the page.
+  const [moving, setMoving] = useState(false);
+  const movingRef = useRef(false);
+  const lastInkRef = useRef(-Infinity); // when a stroke last finished (performance.now)
+
+  function changePenOnly(on: boolean) {
+    penOnlyRef.current = on;
+    setPenOnly(on);
+    try {
+      localStorage.setItem(PEN_KEY, on ? "1" : "0");
+    } catch {
+      // Storage can be blocked; it just won't be remembered.
+    }
+  }
+
+  function changeMoving(on: boolean) {
+    movingRef.current = on;
+    setMoving(on);
+  }
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(PEN_KEY);
+      if (saved === "1") {
+        penOnlyRef.current = true;
+        setPenOnly(true);
+      } else if (saved === "0") {
+        penChosenRef.current = true;
+      }
+    } catch {
+      // Storage can be blocked.
+    }
+  }, []);
+
+  // Safari can still scroll with touch-action alone, so its touches are stopped
+  // here too. These have to be non-passive, which React's own handlers are not.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onCanvas = (e: TouchEvent) => {
+      if (!movingRef.current && e.cancelable) e.preventDefault();
+    };
+    // A palm resting beside the pad mustn't scroll the page mid-writing either.
+    const onPage = (e: TouchEvent) => {
+      const writing = activeRef.current || performance.now() - lastInkRef.current < HOLD_MS;
+      if (writing && !movingRef.current && e.cancelable) e.preventDefault();
+    };
+    canvas.addEventListener("touchstart", onCanvas, { passive: false });
+    canvas.addEventListener("touchmove", onCanvas, { passive: false });
+    document.addEventListener("touchmove", onPage, { passive: false });
+    return () => {
+      canvas.removeEventListener("touchstart", onCanvas);
+      canvas.removeEventListener("touchmove", onCanvas);
+      document.removeEventListener("touchmove", onPage);
+    };
+  }, []);
 
   function redraw() {
     const canvas = canvasRef.current;
@@ -345,10 +407,19 @@ export function DrawingPad({
   }
 
   function onPointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
-    if (disabled || activeRef.current) return;
+    if (disabled || moving) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
-    if (e.pointerType === "pen") setPenSeen(true);
-    if (e.pointerType === "touch" && penSeen) return;
+    if (e.pointerType === "touch") {
+      if (penOnlyRef.current) return;
+      if (Math.max(e.width, e.height) > PALM_PX) return;
+    }
+    if (e.pointerType === "pen" && !penOnlyRef.current && !penChosenRef.current) changePenOnly(true);
+    if (activeRef.current) {
+      // The stylus always wins: a touch already down was the palm, so drop its mark.
+      if (e.pointerType !== "pen") return;
+      if (activeRef.current.pointerType === "touch") discardActive();
+      else finishActive();
+    }
 
     e.preventDefault();
     try {
@@ -367,7 +438,7 @@ export function DrawingPad({
       seed: strokesRef.current.length + 1,
       points: [{ ...toPoint(e), m: 1 }],
     };
-    activeRef.current = { pointerId: e.pointerId, stroke, perScreenPx, lastTime: e.timeStamp };
+    activeRef.current = { pointerId: e.pointerId, pointerType: e.pointerType, stroke, perScreenPx, lastTime: e.timeStamp };
     strokesRef.current.push(stroke);
     redoRef.current = [];
     clearedRef.current = null;
@@ -419,7 +490,25 @@ export function DrawingPad({
   function endStroke(e: React.PointerEvent<HTMLCanvasElement>) {
     const active = activeRef.current;
     if (!active || active.pointerId !== e.pointerId) return;
+    // iPads cancel a touch when they work out it was a palm.
+    if (e.type === "pointercancel" && active.pointerType === "touch") discardActive();
+    else finishActive();
+  }
+
+  function discardActive() {
+    const active = activeRef.current;
+    if (!active) return;
     activeRef.current = null;
+    strokesRef.current = strokesRef.current.filter((s) => s !== active.stroke);
+    redraw();
+    changed();
+  }
+
+  function finishActive() {
+    const active = activeRef.current;
+    if (!active) return;
+    activeRef.current = null;
+    lastInkRef.current = performance.now();
 
     const line =
       straighten && active.stroke.tip !== "eraser"
@@ -547,6 +636,25 @@ export function DrawingPad({
         >
           Straighten lines
         </button>
+        <button
+          type="button"
+          className={`tool-btn${penOnly ? " is-active" : ""}`}
+          aria-pressed={penOnly}
+          onClick={() => {
+            penChosenRef.current = true;
+            changePenOnly(!penOnly);
+          }}
+        >
+          Pencil only
+        </button>
+        <button
+          type="button"
+          className={`tool-btn${moving ? " is-active" : ""}`}
+          aria-pressed={moving}
+          onClick={() => changeMoving(!moving)}
+        >
+          Move page
+        </button>
         <button type="button" className="tool-btn" onClick={undo} disabled={!canUndo}>
           Undo
         </button>
@@ -571,7 +679,7 @@ export function DrawingPad({
         className="draw-canvas"
         style={{
           aspectRatio: `${LOGICAL_WIDTH} / ${height}`,
-          touchAction: penSeen ? "pan-y" : "none",
+          touchAction: moving ? "pan-y" : "none",
         }}
         role="img"
         aria-label="Handwriting area for your working"
@@ -581,11 +689,13 @@ export function DrawingPad({
         onPointerCancel={endStroke}
       />
       <span className="card-meta">
-        {straighten
-          ? "Straighten is on: roughly straight strokes snap straight. Curves and writing stay as drawn."
-          : penSeen
-            ? "Stylus detected: write with it, and scroll with your finger."
-            : "Write with a finger, stylus or mouse. On a phone, scroll by dragging outside the writing area."}
+        {moving
+          ? "Move page is on: drag to scroll. Turn it off to write again."
+          : straighten
+            ? "Straighten is on: roughly straight strokes snap straight. Curves and writing stay as drawn."
+            : penOnly
+              ? "Pencil only is on: your hand won't draw or scroll here. Tap Move page to scroll."
+              : "Write with a finger, stylus or mouse. Tap Move page to scroll, or drag outside the writing area."}
       </span>
     </div>
   );
