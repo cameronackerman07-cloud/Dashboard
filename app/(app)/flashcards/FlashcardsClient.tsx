@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState, useTransition } from "react";
+import { MathText } from "@/components/MathText";
 import { ModelPicker, useAiModel } from "@/components/ModelPicker";
 import { SubjectSelect } from "@/components/SubjectSelect";
 import { ReplyLine, useAction } from "@/components/useAction";
@@ -200,13 +201,13 @@ export function FlashcardsClient({ cards: initial, archived, now, openSubject, s
                   aria-label={revealed ? "Question" : "Question. Tap to show the answer"}
                   disabled={revealed}
                 >
-                  <span className="fc-front">{current.front}</span>
+                  <MathText className="fc-front" text={current.front} />
                   {revealed ? null : <span className="card-meta">Tap to show the answer · Space</span>}
                 </button>
                 {revealed ? (
                   <>
                     <p className="bubble-text fc-back" aria-live="polite">
-                      {current.back}
+                      <MathText text={current.back} />
                     </p>
                     <div className="fc-rates" role="group" aria-label="How well did you know it?">
                       {RATINGS.map(({ rating, label, key }) => (
@@ -520,7 +521,7 @@ function CardList({
           ) : (
             <div className="tt-item" key={card.id}>
               <button type="button" className="task-body task-open" onClick={() => setEditId(card.id)} aria-label={`Edit or move: ${card.front}`}>
-                <span className="task-title fc-list-title">{card.front}</span>
+                <MathText className="task-title fc-list-title" text={card.front} />
                 <span className="task-sub">
                   {[group.module ? null : moduleOf(card), group.topic ? null : topicOf(card), new Date(card.due_at).getTime() <= now ? "Due now" : null]
                     .filter(Boolean)
@@ -612,7 +613,7 @@ function Duplicates({ archived, models, aiReady }: { archived: ArchivedCard[]; m
             {archived.map((a) => (
               <div className="tt-item" key={a.id}>
                 <div className="task-body">
-                  <span className="task-title fc-list-title">{a.front}</span>
+                  <MathText className="task-title fc-list-title" text={a.front} />
                   <span className="task-sub fc-list-title">
                     {a.subject}
                     {a.keptFront ? ` · same as: ${a.keptFront}` : ""}

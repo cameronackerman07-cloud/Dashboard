@@ -19,9 +19,9 @@ export default async function HscPracticePage() {
       <PageHeader
         icon="hsc"
         title="HSC practice"
-        lede="Generate HSC-style questions by subject and topic, type or draw your working, and submit it for marking, with feedback and a worked solution. Links to the real past papers below."
+        lede="Practise real past-paper questions or new HSC-style ones, type or draw your working, and submit it for marking, with feedback and a worked solution."
       />
-      {enabled ? <PracticeClient courses={await getMySubjects()} models={await availableModels(userId)} /> : <AiNotice />}
+      {enabled && userId ? <PracticeClient userId={userId} courses={await getMySubjects()} models={await availableModels(userId)} /> : <AiNotice />}
     </main>
   );
 }

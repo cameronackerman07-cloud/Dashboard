@@ -48,6 +48,12 @@ Update this after every stage. A new session continues from the first unchecked 
 - [x] Own events also go to the Apple Calendar feed and count as busy time for the planner and My life (via loadEvents).
 - [x] tests/calendar.test.ts.
 
+## Drawing, past papers and maths (3 Dec 2026)
+- [x] Drawing pad: Pencil only (palm rejection), no scrolling while writing, Move page. Simulated touches only, not a real iPad.
+- [x] Next.js 16.5.0 (security).
+- [x] HSC practice → Past papers: the student adds a PDF; pdf.js cuts question pictures in the browser (lib/hsc-paper.ts, components/paper-cutter.ts), kept in IndexedDB (components/paper-store.ts). No SQL. No bulk copying on purpose: NESA allows one copy for personal study, THSC's robots.txt disallows all automated access. Tested on a made-up paper in NESA's layout, not a real one.
+- [x] Maths set with KaTeX: lib/maths.ts + components/MathText.tsx (HSC practice, Tutor, Flashcards, deck cards).
+
 ## How to build here
 The repo is in iCloud and its node_modules folder is empty. Build in a scratch copy:
 `rsync -a --delete --exclude node_modules --exclude .next --exclude .git --exclude .env.local <repo>/ <scratch>/app/`, then `npm ci` once in `<scratch>/app`, then `npx tsc --noEmit && npm run build` (no env vars). If you add packages, run `npm i` in the scratch copy and copy package.json + package-lock.json back.

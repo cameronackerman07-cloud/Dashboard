@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRef, useState, useTransition } from "react";
 import { DrawingPad, type DrawingPadHandle } from "@/components/DrawingPad";
 import { Icon } from "@/components/Icon";
+import { MathText } from "@/components/MathText";
 import { ModelPicker, useAiModel } from "@/components/ModelPicker";
 import { RichTextEditor, type RichTextHandle } from "@/components/RichTextEditor";
 import type { AiModelOption } from "@/lib/ai";
@@ -18,11 +19,13 @@ import {
   type Mcq,
 } from "@/lib/hsc";
 import type { ParsedMarking } from "@/lib/marking";
+import { PastPapers } from "./PastPapers";
 import { generateMcqs, generateQuestion, markAnswer, saveMcqMistakes } from "./actions";
 
-type Kind = "written" | "mcq" | "own";
+type Kind = "papers" | "written" | "mcq" | "own";
 
 const KINDS: { id: Kind; label: string }[] = [
+  { id: "papers", label: "Past papers" },
   { id: "written", label: "Written answer" },
   { id: "mcq", label: "Multiple choice" },
   { id: "own", label: "My own question" },
@@ -30,13 +33,15 @@ const KINDS: { id: Kind; label: string }[] = [
 
 const CONNECTION_ERROR = "Couldn't reach the server. Check your connection and try again.";
 
-type Question = { text: string; course: string; topic: string; band: string | null; own: boolean };
+type Question = { text: string; course: string; topic: string; band: string | null; own: boolean; image?: string };
 type McqSet = { course: string; topic: string; band: string | null; items: Mcq[]; meta: string };
 
 export function PracticeClient({
+  userId,
   courses,
   models,
 }: {
+  userId: string;
   courses: string[];
   models: AiModelOption[];
 }) {
@@ -73,7 +78,7 @@ export function PracticeClient({
   const [submitStatus, setSubmitStatus] = useState("");
 
   const canDraw = models.some((m) => m.vision);
-  const pickedCantRead = hasInk && model !== "auto" && models.some((m) => m.id === model && !m.vision);
+  const pickedCantRead = (hasInk || !!question?.image) && model !== "auto" && models.some((m) => m.id === model && !m.vision);
 
   function resetAnswer() {
     setAnswer("");
@@ -166,6 +171,11 @@ export function PracticeClient({
   function submit() {
     if (pending || !question) return;
     const image = padRef.current?.toImage() ?? null;
+    // Both pictures have to fit in one request (4 MB).
+    if (image && question.image && image.length + question.image.length > 3_900_000) {
+      setSubmitStatus("Your drawing is too big to send with this question. Clear some of it, or type part of your answer.");
+      return;
+    }
     if (!answer.trim() && !image) {
       setSubmitStatus("Type or draw your answer first.");
       return;
@@ -181,6 +191,7 @@ export function PracticeClient({
           question: question.text,
           answer,
           image,
+          questionImage: question.image ?? null,
           model,
           topic: question.topic,
           replaceCardIds: cardIds,
@@ -234,7 +245,7 @@ export function PracticeClient({
               </option>
             ))}
           </select>
-          {kind !== "own" ? (
+          {kind === "written" || kind === "mcq" ? (
             <>
               <select className="input" value={topic} onChange={(e) => setTopic(e.target.value)} aria-label="Topic">
                 <option value="">Any topic</option>
@@ -270,7 +281,7 @@ export function PracticeClient({
                 </option>
               ))}
             </select>
-          ) : (
+          ) : kind === "papers" ? null : (
             <select className="input" value={marks} onChange={(e) => setMarks(e.target.value)} aria-label="Marks">
               {["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "12", "15", "20"].map((m) => (
                 <option key={m} value={m}>
@@ -279,14 +290,28 @@ export function PracticeClient({
               ))}
             </select>
           )}
-          {kind !== "own" ? (
+          {kind === "written" || kind === "mcq" ? (
             <button type="button" className="btn btn-dark track-add" onClick={generate} disabled={pending}>
               {generateLabel}
             </button>
           ) : null}
         </div>
 
-        {kind !== "own" ? (
+        {kind === "papers" ? (
+          <PastPapers
+            userId={userId}
+            course={course}
+            model={model}
+            onPick={(q) => {
+              startOver();
+              setQuestion({ text: q.text, course: q.course, topic: q.topic, band: null, own: true, image: q.image });
+              setQuestionMeta("Real past-paper question");
+              requestAnimationFrame(() => document.getElementById("practice-question")?.scrollIntoView({ behavior: "smooth" }));
+            }}
+          />
+        ) : null}
+
+        {kind === "written" || kind === "mcq" ? (
           <div className="field refine">
             <label htmlFor="hsc-refine" className="field-label">
               Refine <span className="field-help">(optional keywords)</span>
@@ -361,7 +386,7 @@ export function PracticeClient({
       ) : null}
 
       {question ? (
-        <section className="card" aria-label="Question">
+        <section className="card" aria-label="Question" id="practice-question">
           <div className="card-head">
             <h2 className="card-title">Question</h2>
             <div className="fc-tags">
@@ -370,7 +395,13 @@ export function PracticeClient({
               <span className="chip-outline">{question.course}</span>
             </div>
           </div>
-          <p className="bubble-text">{question.text}</p>
+          <p className="bubble-text">
+            <MathText text={question.text} />
+          </p>
+          {question.image ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img className="paper-shot" src={question.image} alt={question.text} />
+          ) : null}
           {questionMeta ? <span className="card-meta">{questionMeta}</span> : null}
 
           <div className="seg" role="group" aria-label="How to answer">
@@ -442,7 +473,9 @@ export function PracticeClient({
             {marking.sections.map((s) => (
               <div className="mark-section" key={s.title}>
                 <h3 className="section-label">{s.title}</h3>
-                <p className="bubble-text">{s.body}</p>
+                <div className="bubble-text">
+                  <MathText text={s.body} />
+                </div>
               </div>
             ))}
           </div>
@@ -479,9 +512,8 @@ export function PracticeClient({
           ))}
         </ul>
         <span className="card-meta">
-          Open a paper, then choose <strong>My own question</strong> and paste a question in to answer it here
-          and get it marked. The papers stay on their own sites, because they&apos;re NESA&apos;s and the
-          schools&apos; copyright.
+          Download a paper, then add it under <strong>Past papers</strong> to get a picture of each question. Papers are
+          NESA&apos;s and the schools&apos; copyright, so keep your copy for your own study.
         </span>
       </section>
     </>
@@ -551,7 +583,7 @@ function McqSetCard({
             <li key={qi} className="mcq">
               <fieldset className="mcq-fieldset">
                 <legend className="mcq-question">
-                  <span className="mcq-num">{qi + 1}.</span> {q.question}
+                  <span className="mcq-num">{qi + 1}.</span> <MathText text={q.question} />
                 </legend>
                 <div className="mcq-options">
                   {q.options.map((option, oi) => {
@@ -574,7 +606,7 @@ function McqSetCard({
                           onChange={() => setChosen((all) => all.map((c, i) => (i === qi ? oi : c)))}
                         />
                         <span className="mcq-letter">{LETTERS[oi]}</span>
-                        <span className="mcq-text">{option}</span>
+                        <MathText className="mcq-text" text={option} />
                         {checked && isAnswer ? <span className="mcq-tag">Correct answer</span> : null}
                         {checked && isChosen && !isAnswer ? <span className="mcq-tag">Your answer</span> : null}
                       </label>
@@ -586,7 +618,7 @@ function McqSetCard({
                     <strong>
                       {right ? "Correct." : chosen[qi] === null ? "Not answered." : "Not quite."}
                     </strong>{" "}
-                    {q.explanation}
+                    <MathText text={q.explanation} />
                   </p>
                 ) : null}
               </fieldset>

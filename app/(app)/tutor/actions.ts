@@ -1,6 +1,7 @@
 "use server";
 
 import { aiChat, aiErrorMessage, fallbackNote } from "@/lib/ai";
+import { MATHS_RULES } from "@/lib/maths";
 import { currentUserId } from "@/lib/supabase/server";
 
 const TUTOR_SYSTEM = `You are a warm, patient tutor for a student in Year 11 doing the NSW HSC.
@@ -13,7 +14,9 @@ How to help:
 - Show steps clearly and keep explanations concise and plain-English.
 - For maths, lay out working line by line.
 - If a question is unrelated to study, gently steer back.
-Never ask for personal information.`;
+Never ask for personal information.
+
+${MATHS_RULES}`;
 
 export type TutorMessage = { role: "user" | "assistant"; content: string };
 

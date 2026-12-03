@@ -1,5 +1,6 @@
 "use client";
 
+import { MathText } from "@/components/MathText";
 import { useMemo, useState } from "react";
 import { ReplyLine, useAction } from "@/components/useAction";
 import type { ProposedCard, SlideSummary } from "@/lib/upload-jobs";
@@ -139,8 +140,8 @@ export function DeckResult({
                     aria-label={`Keep card: ${c.front}`}
                   />
                   <span className="task-body">
-                    <span className="task-title">{c.front}</span>
-                    <span className="task-sub">{c.back}</span>
+                    <MathText className="task-title" text={c.front} />
+                    <MathText className="task-sub" text={c.back} />
                     <span className="task-sub">{[c.module, c.topic].filter(Boolean).join(" → ")}</span>
                   </span>
                   {c.slide ? <span className="chip-outline">{pptx ? `from slide ${c.slide}` : `part ${c.slide}`}</span> : null}

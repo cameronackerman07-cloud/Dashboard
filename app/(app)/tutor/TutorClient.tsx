@@ -1,5 +1,6 @@
 "use client";
 
+import { MathText } from "@/components/MathText";
 import { useRef, useState, useTransition } from "react";
 import { Icon } from "@/components/Icon";
 import { ModelPicker, useAiModel } from "@/components/ModelPicker";
@@ -61,7 +62,9 @@ export function TutorClient({ models }: { models: AiModelOption[] }) {
               <span className="bubble-who">
                 {m.role === "user" ? "You" : m.by ? `Tutor · ${m.by}` : "Tutor"}
               </span>
-              <p className="bubble-text">{m.content}</p>
+              <div className="bubble-text">
+                <MathText text={m.content} />
+              </div>
             </div>
           ))
         )}

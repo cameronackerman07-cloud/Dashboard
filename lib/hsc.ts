@@ -240,6 +240,11 @@ export function pastPaperLinks(course: string): { label: string; href: string; n
       note: "A free, student-run collection of school trial papers.",
     },
     {
+      label: "Past papers and notes (AceHSC)",
+      href: "https://www.acehsc.net/",
+      note: "Free trial papers and student notes.",
+    },
+    {
       label: "NSW syllabuses",
       href: "https://curriculum.nsw.edu.au/",
       note: "The dot points each question is written from.",
