@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { cutPaper, toSendable } from "@/components/paper-cutter";
-import { allQuestions, removeQuestions, saveQuestions, type SavedQuestion } from "@/components/paper-store";
+import { clearCourse, courseQuestions, removeQuestions, saveQuestions, triedPapers, type SavedQuestion } from "@/components/paper-store";
 import { topicsFor } from "@/lib/hsc";
-import { guessTopic, yearFromName } from "@/lib/hsc-paper";
+import { guessTopic, isAnswersFile, placeInFolder, scanPages, yearFromName } from "@/lib/hsc-paper";
 import { sortPaperQuestions } from "./actions";
 
 // Real questions cut out of papers the student opens here. Pictures stay in
@@ -28,7 +28,7 @@ function Shot({ blob, alt }: { blob: Blob; alt: string }) {
 
 const nameOf = (q: SavedQuestion) => (q.wholePage ? `Page ${q.number}` : `Question ${q.number}`);
 
-export function PastPapers({ userId, course, model, onPick }: { userId: string; course: string; model: string; onPick: (q: PickedQuestion) => void }) {
+export function PastPapers({ userId, course, courses, model, onPick }: { userId: string; course: string; courses: string[]; model: string; onPick: (q: PickedQuestion) => void }) {
   const [all, setAll] = useState<SavedQuestion[] | null>(null);
   const [source, setSource] = useState(SOURCES[0]);
   const [file, setFile] = useState<File | null>(null);
@@ -43,11 +43,18 @@ export function PastPapers({ userId, course, model, onPick }: { userId: string; 
   const [openId, setOpenId] = useState("");
   const [confirmPaper, setConfirmPaper] = useState("");
 
+  const stop = useRef(false);
+  const courseNow = useRef(course);
+  courseNow.current = course;
+  const [confirmClear, setConfirmClear] = useState(false);
+  const folderInput = useRef<HTMLInputElement>(null);
+
   const topics = useMemo(() => topicsFor(course).flatMap((g) => g.topics), [course]);
 
   useEffect(() => {
     let live = true;
-    allQuestions(userId)
+    setAll(null);
+    courseQuestions(userId, course)
       .then((list) => live && setAll(list))
       .catch(() => {
         if (!live) return;
@@ -57,9 +64,17 @@ export function PastPapers({ userId, course, model, onPick }: { userId: string; 
     return () => {
       live = false;
     };
-  }, [userId]);
+  }, [userId, course]);
 
   useEffect(() => {
+    folderInput.current?.setAttribute("webkitdirectory", "");
+    return () => {
+      stop.current = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    setConfirmClear(false);
     setTopic("*");
     setPaper("");
     setOpenId("");
@@ -149,6 +164,146 @@ export function PastPapers({ userId, course, model, onPick }: { userId: string; 
     }
   }
 
+  // Cuts every paper in the chosen folder. It can be stopped and carried on later.
+  async function addFolder(list: FileList | null) {
+    if (!list?.length || progress) return;
+    setError("");
+    setNote("");
+    stop.current = false;
+    setProgress("Looking through the folder…");
+    let lock: { release(): Promise<void> } | undefined;
+    let papersAdded = 0;
+    let questions = 0;
+    let unsplit = 0;
+    let broken = 0;
+    let full = false;
+    try {
+      const files = [...list];
+      let scans: Record<string, unknown> = {};
+      const scanFile = files.find((f) => f.name === "Scan text.json");
+      if (scanFile) {
+        try {
+          scans = JSON.parse(await scanFile.text());
+        } catch {
+          setError("The scan text file couldn't be read, so scanned papers will be skipped.");
+        }
+      }
+      const tried = await triedPapers(userId);
+      const jobs: { file: File; course: string; source: string; key: string }[] = [];
+      for (const f of files) {
+        if (!/\.pdf$/i.test(f.name) || isAnswersFile(f.name) || f.size > MAX_FILE) continue;
+        const place = placeInFolder(f.webkitRelativePath || f.name, courses);
+        for (const c of place?.courses ?? []) {
+          const key = `${c}/${f.name}`;
+          if (!tried.has(key)) jobs.push({ file: f, course: c, source: place!.source, key });
+        }
+      }
+      // The subject on screen first.
+      jobs.sort((a, b) => Number(b.course === course) - Number(a.course === course));
+      if (jobs.length === 0) {
+        setNote("No new papers for your subjects in that folder.");
+        return;
+      }
+      lock = await navigator.wakeLock?.request("screen").catch(() => undefined);
+      for (let i = 0; i < jobs.length && !stop.current; i++) {
+        const { file: f, course: c, source: src, key } = jobs[i];
+        setProgress(`Paper ${i + 1} of ${jobs.length}: ${c}. ${questions} questions added so far.`);
+        let cut;
+        try {
+          cut = await cutPaper(f, () => undefined, { scanned: scanPages(scans[f.name]), splitOnly: true });
+        } catch {
+          broken++; // not marked as tried, so it gets another go next time
+          continue;
+        }
+        const label = f.name.replace(/\.pdf$/i, "").replace(/[_-]+/g, " ").trim().slice(0, 80) || "Paper";
+        const paperId = crypto.randomUUID();
+        const names = topicsFor(c).flatMap((g) => g.topics);
+        const made: SavedQuestion[] = cut.map((q) => ({
+          id: crypto.randomUUID(),
+          paperId,
+          paper: label,
+          source: src,
+          year: yearFromName(f.name),
+          course: c,
+          topic: guessTopic(q.text, names),
+          number: q.number,
+          kind: q.kind,
+          marks: q.marks,
+          wholePage: false,
+          text: q.text,
+          image: q.image,
+          addedAt: Date.now(),
+        }));
+        try {
+          await saveQuestions(userId, made, { key, questions: made.length });
+        } catch {
+          full = true;
+          break;
+        }
+        if (made.length) {
+          papersAdded++;
+          questions += made.length;
+          if (courseNow.current === c) setAll((old) => [...(old ?? []), ...made]);
+        } else unsplit++;
+      }
+      setNote(
+        `Added ${questions} questions from ${papersAdded} papers.` +
+          (unsplit ? ` ${unsplit} couldn't be split into questions.` : "") +
+          (broken ? ` ${broken} couldn't be opened.` : "") +
+          (stop.current ? " Stopped. Choose the folder again to carry on." : ""),
+      );
+      if (full) setError("This browser couldn't save any more papers. Your computer may be short of space.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "That folder couldn't be read.");
+    } finally {
+      await lock?.release().catch(() => undefined);
+      setProgress("");
+      if (folderInput.current) folderInput.current.value = "";
+    }
+  }
+
+  // Sends the words of the unsorted questions (never the pictures) to the AI, in batches.
+  async function sortRest() {
+    const todo = mine.filter((q) => !q.topic && q.text.trim().length > 10);
+    if (!todo.length || progress) return;
+    setError("");
+    setNote("");
+    stop.current = false;
+    let done = 0;
+    let moved = 0;
+    try {
+      for (let i = 0; i < todo.length && !stop.current; i += 60) {
+        setProgress(`Sorting with AI: ${done} of ${todo.length}`);
+        const batch = todo.slice(i, i + 60);
+        const res = await sortPaperQuestions({ course, model, questions: batch.map((q) => q.text) });
+        if (!res.ok) throw new Error("The AI stopped answering. You may have reached its limit, so try again later.");
+        const changed = batch.flatMap((q, k) => (res.topics[k] ? [{ ...q, topic: res.topics[k] }] : []));
+        await saveQuestions(userId, changed);
+        const byId = new Map(changed.map((q) => [q.id, q]));
+        if (courseNow.current === course) setAll((old) => (old ?? []).map((q) => byId.get(q.id) ?? q));
+        done += batch.length;
+        moved += changed.length;
+      }
+      setNote(`Sorted ${moved} more questions into topics.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "The questions couldn't be sorted.");
+    } finally {
+      setProgress("");
+    }
+  }
+
+  async function clearAll() {
+    try {
+      await clearCourse(userId, course);
+      setAll([]);
+      setConfirmClear(false);
+      setPaper("");
+      setOpenId("");
+    } catch {
+      setError("Those couldn't be removed.");
+    }
+  }
+
   async function retopic(q: SavedQuestion, next: string) {
     const changed = { ...q, topic: next };
     try {
@@ -191,6 +346,14 @@ export function PastPapers({ userId, course, model, onPick }: { userId: string; 
 
   return (
     <div className="papers">
+      <label className="field">
+        <span className="field-label">Add your whole HSC Papers folder (on a computer)</span>
+        <input ref={folderInput} className="input" type="file" multiple disabled={!!progress} onChange={(e) => addFolder(e.target.files)} />
+        <span className="card-meta">
+          Cuts the questions out of every paper for your subjects. Answers and marking guides are skipped. It can take an hour or more, so keep this page
+          open.
+        </span>
+      </label>
       <div className="paper-add">
         <label className="field">
           <span className="field-label">Add a paper (PDF)</span>
@@ -212,7 +375,16 @@ export function PastPapers({ userId, course, model, onPick }: { userId: string; 
         Download a {course} paper from the links at the bottom of this page, then add it here. The pictures stay on this device. Only the words (to sort
         them) and the question you submit go to the AI.
       </span>
-      {progress ? <p role="status">{progress}</p> : null}
+      {progress ? (
+        <div className="note-actions">
+          <p role="status">{progress}</p>
+          {/^(Paper|Sorting with) /.test(progress) ? (
+            <button type="button" className="btn" onClick={() => (stop.current = true)}>
+              Stop
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       {note ? (
         <p className="mark-cards" role="status">
           {note}
@@ -259,6 +431,27 @@ export function PastPapers({ userId, course, model, onPick }: { userId: string; 
             <button type="button" className="btn" disabled={!shown.length} onClick={() => setOpenId(shown[Math.floor(Math.random() * shown.length)].id)}>
               Random question
             </button>
+            {!progress && mine.some((q) => !q.topic) ? (
+              <button type="button" className="btn" onClick={sortRest}>
+                Sort the rest with AI ({mine.filter((q) => !q.topic).length})
+              </button>
+            ) : null}
+            {!paper && !progress ? (
+              confirmClear ? (
+                <>
+                  <button type="button" className="btn btn-danger" onClick={clearAll}>
+                    Yes, remove all {mine.length}
+                  </button>
+                  <button type="button" className="btn" onClick={() => setConfirmClear(false)}>
+                    Keep them
+                  </button>
+                </>
+              ) : (
+                <button type="button" className="btn" onClick={() => setConfirmClear(true)}>
+                  Remove all {course}
+                </button>
+              )
+            ) : null}
             {paper ? (
               confirmPaper === paper ? (
                 <>

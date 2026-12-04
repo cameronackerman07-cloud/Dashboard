@@ -11,3 +11,6 @@ next-env.d.ts
 .env*.local
 
 .DS_Store
+
+# copied from pdfjs-dist by scripts/copy-pdfjs.mjs
+/public/pdfjs/

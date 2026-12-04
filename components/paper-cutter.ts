@@ -1,4 +1,4 @@
-import { findQuestions, keepBands, type FoundQuestion, type PaperPage, type RowInfo, type Segment } from "@/lib/hsc-paper";
+import { findQuestions, keepBands, splitSheet, type FoundQuestion, type PaperPage, type PaperText, type Part, type RowInfo, type Segment } from "@/lib/hsc-paper";
 
 // Runs in the browser: draws an exam paper's pages with pdf.js and cuts a
 // picture of each question. Nothing is uploaded.
@@ -34,7 +34,7 @@ function rowInfo(d: ImageData): RowInfo[] {
 }
 
 const toBlob = (c: HTMLCanvasElement) =>
-  new Promise<Blob>((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("Couldn't make the picture."))), "image/png"));
+  new Promise<Blob>((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("Couldn't make the picture."))), "image/webp", 0.85));
 
 function newCanvas(w: number, h: number) {
   const c = document.createElement("canvas");
@@ -47,14 +47,26 @@ function newCanvas(w: number, h: number) {
   return { c, ctx };
 }
 
-export async function cutPaper(file: Blob, onProgress: (done: number, total: number) => void): Promise<CutQuestion[]> {
+// `scanned` is the text of a scanned paper, if it has been read already.
+// `splitOnly` gives back nothing when the paper can't be split into questions.
+export async function cutPaper(
+  file: Blob,
+  onProgress: (done: number, total: number) => void,
+  { scanned = null, splitOnly = false }: { scanned?: PaperText[][] | null; splitOnly?: boolean } = {},
+): Promise<CutQuestion[]> {
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/legacy/build/pdf.worker.min.mjs", import.meta.url).toString();
-  const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(await file.arrayBuffer()),
+    wasmUrl: "/pdfjs/wasm/",
+    cMapUrl: "/pdfjs/cmaps/",
+    standardFontDataUrl: "/pdfjs/standard_fonts/",
+  });
   const doc = await task.promise;
   try {
     if (doc.numPages > MAX_PAGES) throw new Error(`That PDF has ${doc.numPages} pages. The limit is ${MAX_PAGES}, so add one paper at a time.`);
     const pages: PaperPage[] = [];
+    const parts: Part[] = [];
     for (let n = 1; n <= doc.numPages; n++) {
       const page = await doc.getPage(n);
       const vp = page.getViewport({ scale: 1 });
@@ -66,11 +78,15 @@ export async function cutPaper(file: Blob, onProgress: (done: number, total: num
         const h = Math.hypot(m[2], m[3]);
         return [{ str: t.str, x: m[4] / vp.width, y: (m[5] - h) / vp.height, w: t.width / vp.width, h: h / vp.height }];
       });
-      pages.push({ items });
+      for (const s of splitSheet(n - 1, scanned ? (scanned[n - 1] ?? []) : items, vp.width / vp.height)) {
+        pages.push(s.page);
+        parts.push(s.part);
+      }
     }
 
     let found = findQuestions(pages);
     const wholePage = found.length === 0;
+    if (wholePage && splitOnly) return [];
     if (wholePage) {
       // A scan, or an unusual layout: keep each page as one picture.
       found = pages.map((p, i) => ({ number: i + 1, kind: "written" as const, marks: null, text: p.items.map((t) => t.str).join(" ").slice(0, 3000), segments: [{ page: i, top: 0, bottom: 1 }] }));
@@ -81,7 +97,7 @@ export async function cutPaper(file: Blob, onProgress: (done: number, total: num
       if (shown?.page === index) return shown;
       const page = await doc.getPage(index + 1);
       const base = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({ scale: PAGE_WIDTH / base.width });
+      const viewport = page.getViewport({ scale: PAGE_WIDTH / (base.width * (base.width / base.height < 1.2 ? 1 : 0.5)) });
       const { c, ctx } = newCanvas(Math.round(viewport.width), Math.round(viewport.height));
       await page.render({ canvas: c, canvasContext: ctx, viewport }).promise;
       if (shown) shown.c.width = 0; // frees the memory straight away on iPads
@@ -91,7 +107,7 @@ export async function cutPaper(file: Blob, onProgress: (done: number, total: num
 
     const out: CutQuestion[] = [];
     for (let q = 0; q < found.length; q++) {
-      const image = await cutOne(found[q].segments, draw, wholePage);
+      const image = await cutOne(found[q].segments, parts, draw, wholePage);
       if (image) out.push({ number: found[q].number, kind: found[q].kind, marks: found[q].marks, text: found[q].text, image, wholePage });
       onProgress(q + 1, found.length);
     }
@@ -103,6 +119,7 @@ export async function cutPaper(file: Blob, onProgress: (done: number, total: num
 
 async function cutOne(
   segments: Segment[],
+  pageParts: Part[],
   draw: (page: number) => Promise<{ c: HTMLCanvasElement; ctx: CanvasRenderingContext2D }>,
   wholePage: boolean,
 ): Promise<Blob | null> {
@@ -111,21 +128,24 @@ async function cutOne(
   let left = Infinity;
   let right = 0;
   for (const s of segments) {
-    const { c, ctx } = await draw(s.page);
-    const inset = wholePage ? 0 : Math.round(c.width * 0.045); // skips the sideways margin notes
+    const part = pageParts[s.page];
+    const { c, ctx } = await draw(part.page);
+    const full = Math.round(c.width * (part.right - part.left));
+    const inset = wholePage ? 0 : Math.round(full * (full < c.width ? 0.015 : 0.045)); // skips the sideways margin notes
+    const x0 = Math.round(c.width * part.left) + inset;
     const y = Math.round(s.top * c.height);
     const h = Math.max(1, Math.min(c.height, Math.round(s.bottom * c.height)) - y);
-    const w = c.width - inset * 2;
-    const area = ctx.getImageData(inset, y, w, h);
+    const w = full - inset * 2;
+    const area = ctx.getImageData(x0, y, w, h);
     for (const [from, to] of keepBands(rowInfo(area))) {
       if (height + to - from > MAX_HEIGHT) break;
-      const part = ctx.getImageData(inset, y + from, w, to - from);
-      parts.push(part);
-      height += part.height;
-      for (let py = 0; py < part.height; py++) {
+      const band = ctx.getImageData(x0, y + from, w, to - from);
+      parts.push(band);
+      height += band.height;
+      for (let py = 0; py < band.height; py++) {
         for (let px = 0; px < w; px++) {
           const i = (py * w + px) * 4;
-          if (part.data[i] + part.data[i + 1] + part.data[i + 2] < 600) {
+          if (band.data[i] + band.data[i + 1] + band.data[i + 2] < 600) {
             if (px < left) left = px;
             if (px > right) right = px;
           }

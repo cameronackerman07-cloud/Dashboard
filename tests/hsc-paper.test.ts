@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { findQuestions, guessTopic, keepBands, yearFromName, type PaperPage, type RowInfo } from "@/lib/hsc-paper";
+import { findQuestions, guessTopic, isAnswersFile, keepBands, placeInFolder, scanPages, splitSheet, yearFromName, type PaperPage, type RowInfo } from "@/lib/hsc-paper";
 import { fixJsonBackslashes, splitMaths } from "@/lib/maths";
 
 const page = (...rows: [number, number, string][]): PaperPage => ({ items: rows.map(([x, y, str]) => ({ str, x, y, w: 0.3, h: 0.015 })) });
@@ -61,4 +61,25 @@ test("LaTeX inside JSON survives with or without doubled backslashes", () => {
   assert.equal(read('{"q":"\\(\\frac{1}{2}\\theta\\)"}'), "\\(\\frac{1}{2}\\theta\\)");
   assert.equal(read('{"q":"\\\\(\\\\frac{1}{2}\\\\)"}'), "\\(\\frac{1}{2}\\)");
   assert.equal(read('{"q":"a\\nThe \\"b\\" \\neq c"}'), 'a\nThe "b" \\neq c');
+});
+
+test("stops at the worked solutions and reads school-style headings", () => {
+  const found = findQuestions([
+    page([0.1, 0.1, "QUESTION ONE"], [0.1, 0.15, "Which is right?"], ...opts(0.2), [0.1, 0.5, "QUESTION TWO (15 marks) Start a new page"], [0.1, 0.55, "Solve it."]),
+    page([0.1, 0.1, "Question 1:"], [0.1, 0.15, "The answer is 4"]),
+  ]);
+  assert.deepEqual(found.map((q) => [q.number, q.kind, q.marks]), [[1, "mcq", 1], [2, "written", 15]]);
+  assert.ok(!found[1].text.includes("answer is 4"));
+});
+
+test("folders, answer files, scans and side-by-side sheets", () => {
+  assert.deepEqual(placeInFolder("HSC Papers/Physics/NESA/a.pdf", ["Physics"]), { courses: ["Physics"], source: "NESA" });
+  assert.equal(placeInFolder("HSC Papers/Biology/NESA/a.pdf", ["Physics"]), null);
+  assert.deepEqual(placeInFolder("x/Mathematics Standard/AceHSC/a.pdf", ["Mathematics Standard 2"])?.courses, ["Mathematics Standard 2"]);
+  assert.ok(isAnswersFile("2023-hsc-maths-adv-mg.pdf") && isAnswersFile("2021 marking feedback.pdf"));
+  assert.ok(!isAnswersFile("2009-sydney-girls-trial-with-solutions-2.pdf"));
+  assert.equal(scanPages(0), null);
+  assert.equal(scanPages([[["Question 1", 0.1, 0.1, 0.2, 0.02], ["bad"]]])![0].length, 1);
+  const two = splitSheet(3, [{ str: "L", x: 0.1, y: 0, w: 0.1, h: 0.01 }, { str: "R", x: 0.6, y: 0, w: 0.1, h: 0.01 }], 1.4);
+  assert.deepEqual(two.map((t) => [t.part.page, t.page.items[0].str, Math.round(t.page.items[0].x * 10)]), [[3, "L", 2], [3, "R", 2]]);
 });

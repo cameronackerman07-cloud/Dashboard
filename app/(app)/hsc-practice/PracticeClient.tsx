@@ -301,6 +301,7 @@ export function PracticeClient({
           <PastPapers
             userId={userId}
             course={course}
+            courses={courses}
             model={model}
             onPick={(q) => {
               startOver();
